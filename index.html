@@ -1,0 +1,375 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Bar Stock Inventory</title>
+
+  <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+
+  <style>
+    * { box-sizing: border-box; }
+
+    body {
+      font-family: Arial, sans-serif;
+      background: #f3f4f6;
+      margin: 0;
+      padding: 20px;
+      color: #222;
+    }
+
+    .container {
+      max-width: 520px;
+      margin: auto;
+      background: white;
+      padding: 24px;
+      border-radius: 14px;
+      box-shadow: 0 2px 12px #00000012;
+    }
+
+    h1 { text-align: center; margin-top: 0; }
+
+    button {
+      width: 100%;
+      padding: 14px;
+      margin-top: 10px;
+      border: none;
+      border-radius: 8px;
+      background: #2563eb;
+      color: white;
+      font-size: 16px;
+      cursor: pointer;
+    }
+
+    button:disabled { opacity: .5; }
+
+    .secondary { background: #555; }
+    .success { background: #15803d; }
+    .danger { background: #b91c1c; }
+
+    input {
+      width: 100%;
+      padding: 13px;
+      margin-top: 8px;
+      border: 1px solid #ccc;
+      border-radius: 8px;
+      font-size: 17px;
+    }
+
+    label { display: block; margin-top: 15px; }
+
+    #reader {
+      width: 100%;
+      margin-top: 15px;
+    }
+
+    #stockInfo {
+      margin-top: 20px;
+      padding: 15px;
+      background: #f3f4f6;
+      border-radius: 8px;
+      display: none;
+      line-height: 1.7;
+    }
+
+    #message {
+      margin-top: 15px;
+      padding: 12px;
+      border-radius: 8px;
+      display: none;
+      overflow-wrap: anywhere;
+    }
+
+    .error { background: #fee2e2; color: #991b1b; }
+    .notice { background: #dbeafe; color: #1e40af; }
+
+    #actions { display: none; }
+
+    .checkbox-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .checkbox-row input {
+      width: auto;
+      margin: 0;
+    }
+  </style>
+</head>
+
+<body>
+<div class="container">
+  <h1>Bar Stock Inventory</h1>
+
+  <button id="startButton" onclick="startScanner()">Scan Barcode</button>
+  <button id="stopButton" class="secondary" onclick="stopScanner()" style="display:none">
+    Stop Camera
+  </button>
+
+  <div id="reader"></div>
+
+  <hr style="margin:22px 0">
+
+  <label for="barcode">Or enter barcode manually</label>
+  <input id="barcode" placeholder="Enter barcode ID"
+         autocomplete="off">
+  <button onclick="lookupStock()">Find Stock</button>
+
+  <div id="message"></div>
+
+  <div id="stockInfo"></div>
+
+  <div id="actions">
+    <button id="checkoutButton" class="success" onclick="checkout()">
+      Check Out Stock
+    </button>
+
+    <label for="newLength">Remaining Length (inches)</label>
+    <input id="newLength" type="number" min="0" step="any"
+           placeholder="Enter remaining length">
+
+    <label class="checkbox-row">
+      <input type="checkbox" id="usedUp">
+      Mark material as completely used up
+    </label>
+
+    <button id="checkinButton" onclick="checkin()">
+      Check In Stock
+    </button>
+  </div>
+</div>
+
+<script>
+  // REPLACE THIS WITH YOUR GOOGLE APPS SCRIPT WEB APP URL
+  const API_URL = "https://script.google.com/macros/s/AKfycbxZ2TMB2FEmRjgXEa1ExZDeoI-tI9Bf2VZO5OOLtBTsPqLpKnMgnZ7bmhweI_5gPgQa/exec";
+
+  let scanner = null;
+  let currentStock = null;
+  let scanLocked = false;
+
+  function showMessage(message, isError = false) {
+    const box = document.getElementById("message");
+    box.textContent = message;
+    box.className = isError ? "error" : "notice";
+    box.style.display = "block";
+  }
+
+  function clearStock() {
+    currentStock = null;
+    document.getElementById("stockInfo").style.display = "none";
+    document.getElementById("actions").style.display = "none";
+  }
+
+  async function apiRequest(action, extra = {}) {
+    const response = await fetch(API_URL, {
+      method: "POST",
+      redirect: "follow",
+      headers: {
+        "Content-Type": "text/plain;charset=utf-8"
+      },
+      body: JSON.stringify({
+        action,
+        barcode: currentStock ? currentStock.barcode :
+          document.getElementById("barcode").value.trim(),
+        ...extra
+      })
+    });
+
+    const result = await response.json();
+
+    if (!result.success) {
+      throw new Error(result.error || "Request failed.");
+    }
+
+    return result.data;
+  }
+
+  async function lookupStock(barcode = null) {
+    const input = document.getElementById("barcode");
+
+    if (barcode) input.value = barcode;
+
+    const code = input.value.trim();
+
+    if (!code) {
+      showMessage("Please enter or scan a barcode.", true);
+      return;
+    }
+
+    clearStock();
+    showMessage("Looking up stock...");
+
+    try {
+      const stock = await apiRequest("lookup");
+      currentStock = stock;
+      displayStock(stock);
+      showMessage("Stock found.");
+    } catch (error) {
+      showMessage(error.message, true);
+    }
+  }
+
+  function displayStock(stock) {
+    const info = document.getElementById("stockInfo");
+
+    let dimensions = "";
+
+    if (stock.shape === "Round") {
+      dimensions = `Diameter: ${stock.diameter}`;
+    } else {
+      dimensions = `Width: ${stock.width}<br>Height: ${stock.height}`;
+    }
+
+    info.innerHTML = `
+      <strong>Barcode:</strong> ${escapeHtml(stock.barcode)}<br>
+      <strong>Material:</strong> ${escapeHtml(stock.material)}<br>
+      <strong>Shape:</strong> ${escapeHtml(stock.shape)}<br>
+      ${dimensions}<br>
+      <strong>Original Length:</strong> ${stock.originalLength} in<br>
+      <strong>Remaining Length:</strong> ${stock.remainingLength} in<br>
+      <strong>Status:</strong> ${escapeHtml(stock.status)}
+    `;
+
+    info.style.display = "block";
+
+    const actions = document.getElementById("actions");
+    actions.style.display = "block";
+
+    const available = stock.status === "Available";
+    const checkedOut = stock.status === "Checked Out";
+
+    document.getElementById("checkoutButton").disabled = !available;
+    document.getElementById("checkinButton").disabled = !checkedOut;
+
+    document.getElementById("newLength").value = stock.remainingLength;
+    document.getElementById("usedUp").checked = false;
+    document.getElementById("newLength").disabled = false;
+  }
+
+  function escapeHtml(value) {
+    return String(value ?? "").replace(/[&<>"']/g, char => ({
+      "&": "&amp;",
+      "<": "&lt;",
+      ">": "&gt;",
+      '"': "&quot;",
+      "'": "&#039;"
+    })[char]);
+  }
+
+  async function checkout() {
+    if (!currentStock) return;
+
+    const button = document.getElementById("checkoutButton");
+    button.disabled = true;
+    showMessage("Checking out stock...");
+
+    try {
+      await apiRequest("checkout");
+      showMessage("Stock successfully checked out!");
+      await lookupStock(currentStock.barcode);
+    } catch (error) {
+      button.disabled = false;
+      showMessage(error.message, true);
+    }
+  }
+
+  async function checkin() {
+    if (!currentStock) return;
+
+    const usedUp = document.getElementById("usedUp").checked;
+    const lengthInput = document.getElementById("newLength");
+    const newLength = usedUp ? 0 : Number(lengthInput.value);
+
+    if (!usedUp &&
+        (lengthInput.value === "" || !Number.isFinite(newLength) ||
+         newLength < 0)) {
+      showMessage("Please enter a valid remaining length.", true);
+      return;
+    }
+
+    const button = document.getElementById("checkinButton");
+    button.disabled = true;
+    showMessage("Checking in stock...");
+
+    try {
+      await apiRequest("checkin", {
+        newLength,
+        markUsedUp: usedUp
+      });
+
+      showMessage("Stock successfully checked in!");
+      await lookupStock(currentStock.barcode);
+    } catch (error) {
+      button.disabled = false;
+      showMessage(error.message, true);
+    }
+  }
+
+  async function startScanner() {
+    if (typeof Html5Qrcode === "undefined") {
+      showMessage("Scanner library could not load. Check your internet connection.", true);
+      return;
+    }
+
+    try {
+      scanner = new Html5Qrcode("reader", {
+        formatsToSupport: [
+          Html5QrcodeSupportedFormats.CODE_128
+        ]
+      });
+
+      document.getElementById("startButton").style.display = "none";
+      document.getElementById("stopButton").style.display = "block";
+
+      await scanner.start(
+        { facingMode: "environment" },
+        { fps: 10, qrbox: { width: 280, height: 120 } },
+        async decodedText => {
+          if (scanLocked) return;
+          scanLocked = true;
+
+          await stopScanner();
+          await lookupStock(decodedText);
+
+          setTimeout(() => { scanLocked = false; }, 1500);
+        },
+        () => {}
+      );
+
+    } catch (error) {
+      document.getElementById("startButton").style.display = "block";
+      document.getElementById("stopButton").style.display = "none";
+      showMessage("Could not start camera: " + error, true);
+    }
+  }
+
+  async function stopScanner() {
+    if (scanner) {
+      try {
+        if (scanner.isScanning) await scanner.stop();
+        scanner.clear();
+      } catch (error) {
+        console.log(error);
+      }
+      scanner = null;
+    }
+
+    document.getElementById("startButton").style.display = "block";
+    document.getElementById("stopButton").style.display = "none";
+  }
+
+  document.getElementById("barcode").addEventListener("keydown", event => {
+    if (event.key === "Enter") lookupStock();
+  });
+
+  document.getElementById("usedUp").addEventListener("change", event => {
+    const length = document.getElementById("newLength");
+    length.disabled = event.target.checked;
+    if (event.target.checked) length.value = 0;
+    else if (currentStock) length.value = currentStock.remainingLength;
+  });
+</script>
+</body>
+</html>
